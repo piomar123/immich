@@ -17,6 +17,9 @@
 #   --publish   push the image to ghcr.io/piomar123/immich-server-piomar:<tag>
 #               (needs --image and --tag, and a `docker login ghcr.io`)
 #
+# TRAILER="..." is appended to the merge commits the script makes (for a
+# commit-msg hook that requires a footer, e.g. Co-Authored-By).
+#
 # Upstream releases are cut from release/vX.Y branches, not from main, while
 # the branches here are based on main (that's where upstream PRs go). So each
 # branch's own commits (not on origin/main nor on an earlier branch) are cherry-picked
@@ -111,7 +114,7 @@ apply_one() {
         GIT_EDITOR=true git cherry-pick --continue >/dev/null 2>&1 || true
     done
     git checkout -q patched
-    git merge -q --no-ff --no-edit -m "Merge branch '$b' (rebased onto $BASE_NAME)" "fork-build/$b"
+    git merge -q --no-ff --no-edit -m "Merge branch '$b' (rebased onto $BASE_NAME)" ${TRAILER:+-m "$TRAILER"} "fork-build/$b"
     git branch -q -D "fork-build/$b"
 }
 
@@ -119,7 +122,7 @@ for b in $BRANCHES; do
     apply_one "$b"
 done
 echo "Merging $GLUE"
-git merge -q --no-ff --no-edit --allow-unrelated-histories -m "Merge branch '$GLUE'" "fork/$GLUE"
+git merge -q --no-ff --no-edit --allow-unrelated-histories -m "Merge branch '$GLUE'" ${TRAILER:+-m "$TRAILER"} "fork/$GLUE"
 
 if [ "$RUN_TESTS" = 1 ]; then
     PNPM_VERSION=$(sed -n 's/.*"packageManager": "pnpm@\([^"]*\)".*/\1/p' package.json)
