@@ -176,6 +176,51 @@ export class AssetJobRepository {
       .execute();
   }
 
+  /**
+  Thumbnails for up to `limit` of the assets added to the album since the given time, spread evenly over the batch by
+  the date they were taken. `total` is the number of assets to pick from, the same on every row.
+  */
+  @GenerateSql({ params: [DummyValue.UUID, DummyValue.DATE, 4] })
+  getAlbumUpdateThumbnails(albumId: string, since: Date, limit: number) {
+    return this.db
+      .with('candidate', (qb) =>
+        qb
+          .selectFrom('album_asset')
+          .innerJoin('asset', 'asset.id', 'album_asset.assetId')
+          .innerJoinLateral(
+            (eb) =>
+              eb
+                .selectFrom('asset_file')
+                .select('asset_file.path')
+                .whereRef('asset_file.assetId', '=', 'asset.id')
+                .where('asset_file.type', '=', sql.lit(AssetFileType.Thumbnail))
+                .orderBy('asset_file.isEdited', 'desc')
+                .limit(1)
+                .as('thumbnail'),
+            (join) => join.onTrue(),
+          )
+          .select(['asset.id as assetId', 'thumbnail.path'])
+          .select(sql<number>`(row_number() over (order by asset."fileCreatedAt", asset.id) - 1)::int`.as('index'))
+          .select(sql<number>`(count(*) over ())::int`.as('total'))
+          .where('album_asset.albumId', '=', albumId)
+          .where('album_asset.createdAt', '>=', since)
+          .where('asset.deletedAt', 'is', null)
+          .$call(withDefaultVisibility),
+      )
+      .selectFrom('candidate')
+      .select(['assetId', 'path', 'total'])
+      .where((eb) =>
+        eb.or([
+          eb('total', '<=', limit),
+          eb('index', '=', 0),
+          // keep the first asset of each of the `limit` equal parts of the batch
+          sql<boolean>`"index" * ${limit}::int / "total" <> ("index" - 1) * ${limit}::int / "total"`,
+        ]),
+      )
+      .orderBy('index')
+      .execute();
+  }
+
   private assetsWithPreviews() {
     return this.db
       .selectFrom('asset')
