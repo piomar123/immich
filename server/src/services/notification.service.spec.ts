@@ -70,6 +70,30 @@ const withPreferences = (value: object) => ({
   metadata: [{ key: UserMetadataKey.Preferences, value }],
 });
 
+const queuedAlbumUpdate = (since: string) => ({
+  name: JobName.NotifyAlbumUpdate,
+  data: { id: 'album', recipientId: '42', delay: 300_000, since },
+});
+
+const addedThumbnails = (total: number) => [
+  { assetId: '1', path: '/thumbs/a.webp', total },
+  { assetId: '2', path: '/thumbs/b.webp', total },
+];
+
+const expectCover = (mocks: ServiceMocks) => {
+  expect(mocks.email.renderEmail).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ cid: 'album-thumbnail', thumbnailCids: undefined }),
+    }),
+  );
+  expect(mocks.job.queue).toHaveBeenCalledWith({
+    name: JobName.SendMail,
+    data: expect.objectContaining({
+      imageAttachments: [{ filename: 'album-thumbnail.webp', path: '/thumbs/cover.webp', cid: 'album-thumbnail' }],
+    }),
+  });
+};
+
 describe(NotificationService.name, () => {
   let sut: NotificationService;
   let mocks: ServiceMocks;
@@ -286,7 +310,35 @@ describe(NotificationService.name, () => {
       expect(mocks.websocket.clientSend).toHaveBeenCalledWith('on_album_update', '42', 'album');
       expect(mocks.job.queue).toHaveBeenCalledExactlyOnceWith({
         name: JobName.NotifyAlbumUpdate,
-        data: { id: 'album', recipientId: '42', delay: 300_000 },
+        data: { id: 'album', recipientId: '42', delay: 300_000, since: expect.any(String) },
+      });
+    });
+
+    describe('start of the batch', () => {
+      beforeEach(() => {
+        vi.useFakeTimers({ now: new Date('2026-01-01T12:00:00.000Z') });
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('should start one minute before the first update', async () => {
+        await sut.onAlbumUpdate({ id: 'album', userIds: [], recipientIds: ['42'] });
+        expect(mocks.job.queue).toHaveBeenCalledExactlyOnceWith(queuedAlbumUpdate('2026-01-01T11:59:00.000Z'));
+      });
+
+      it('should keep the start of the job it replaces', async () => {
+        const since = '2026-01-01T11:50:00.000Z';
+        mocks.job.removeJob.mockResolvedValue({ id: 'album', recipientId: '42', since });
+        await sut.onAlbumUpdate({ id: 'album', userIds: [], recipientIds: ['42'] });
+        expect(mocks.job.queue).toHaveBeenCalledExactlyOnceWith(queuedAlbumUpdate(since));
+      });
+
+      it('should start over when the job it replaces has no start', async () => {
+        mocks.job.removeJob.mockResolvedValue({ id: 'album', recipientId: '42' });
+        await sut.onAlbumUpdate({ id: 'album', userIds: [], recipientIds: ['42'] });
+        expect(mocks.job.queue).toHaveBeenCalledExactlyOnceWith(queuedAlbumUpdate('2026-01-01T11:59:00.000Z'));
       });
     });
 
@@ -840,7 +892,106 @@ describe(NotificationService.name, () => {
           id: '1',
           delay: 300_000,
           recipientId: '2',
+          since: expect.any(String),
         },
+      });
+    });
+
+    describe('thumbnails of the added assets', () => {
+      const since = '2026-01-01T12:00:00.000Z';
+      const cover = { id: 'file', type: AssetFileType.Thumbnail, path: '/thumbs/cover.webp', isEdited: false };
+
+      const setup = (metadata?: { emailNotifications: { enabled: boolean } }) => {
+        const builder = UserFactory.from();
+        const user = (
+          metadata ? builder.metadata({ key: UserMetadataKey.Preferences, value: metadata }) : builder
+        ).build();
+        const album = AlbumFactory.from({ albumThumbnailAssetId: 'cover' }).albumUser({ userId: user.id }).build();
+        mocks.album.getById.mockResolvedValue(getForAlbum(album));
+        mocks.user.get.mockResolvedValue(user);
+        mocks.notification.create.mockResolvedValue(notificationStub.albumEvent);
+        mocks.email.renderEmail.mockResolvedValue({ html: '', text: '' });
+        mocks.assetJob.getAlbumThumbnailFiles.mockResolvedValue([cover]);
+        return { user, album };
+      };
+
+      it('should attach the added assets instead of the album cover', async () => {
+        const { user, album } = setup();
+        mocks.assetJob.getAlbumUpdateThumbnails.mockResolvedValue(addedThumbnails(7));
+
+        await sut.handleAlbumUpdate({ id: album.id, recipientId: user.id, since });
+
+        expect(mocks.assetJob.getAlbumUpdateThumbnails).toHaveBeenCalledWith(album.id, new Date(since), 4);
+        expect(mocks.email.renderEmail).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              cid: undefined,
+              thumbnailCids: ['album-update-1', 'album-update-2'],
+              hasMore: true,
+            }),
+          }),
+        );
+        expect(mocks.job.queue).toHaveBeenCalledWith({
+          name: JobName.SendMail,
+          data: expect.objectContaining({
+            imageAttachments: [
+              { filename: 'album-update-1.webp', path: '/thumbs/a.webp', cid: 'album-update-1' },
+              { filename: 'album-update-2.webp', path: '/thumbs/b.webp', cid: 'album-update-2' },
+            ],
+          }),
+        });
+      });
+
+      it('should not claim there are more when all added assets are shown', async () => {
+        const { user, album } = setup();
+        mocks.assetJob.getAlbumUpdateThumbnails.mockResolvedValue(addedThumbnails(2));
+
+        await sut.handleAlbumUpdate({ id: album.id, recipientId: user.id, since });
+
+        expect(mocks.email.renderEmail).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ hasMore: false }) }),
+        );
+      });
+
+      it('should fall back to the album cover when no added asset has a thumbnail', async () => {
+        const { user, album } = setup();
+        mocks.assetJob.getAlbumUpdateThumbnails.mockResolvedValue([]);
+
+        await sut.handleAlbumUpdate({ id: album.id, recipientId: user.id, since });
+
+        expectCover(mocks);
+      });
+
+      it('should use the album cover for a job queued without a start time', async () => {
+        const { user, album } = setup();
+
+        await sut.handleAlbumUpdate({ id: album.id, recipientId: user.id });
+
+        expect(mocks.assetJob.getAlbumUpdateThumbnails).not.toHaveBeenCalled();
+        expectCover(mocks);
+      });
+
+      it('should send the email without images when there is no cover either', async () => {
+        const { user, album } = setup();
+        mocks.album.getById.mockResolvedValue(getForAlbum({ ...album, albumThumbnailAssetId: null }));
+        mocks.assetJob.getAlbumUpdateThumbnails.mockResolvedValue([]);
+
+        await expect(sut.handleAlbumUpdate({ id: album.id, recipientId: user.id, since })).resolves.toBe(
+          JobStatus.Success,
+        );
+
+        expect(mocks.job.queue).toHaveBeenCalledWith({
+          name: JobName.SendMail,
+          data: expect.objectContaining({ imageAttachments: undefined }),
+        });
+      });
+
+      it('should not look up thumbnails when email notifications are off', async () => {
+        const { user, album } = setup({ emailNotifications: { enabled: false } });
+
+        await sut.handleAlbumUpdate({ id: album.id, recipientId: user.id, since });
+
+        expect(mocks.assetJob.getAlbumUpdateThumbnails).not.toHaveBeenCalled();
       });
     });
   });
