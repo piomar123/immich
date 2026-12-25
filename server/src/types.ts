@@ -257,6 +257,8 @@ export interface INotifyAlbumInviteJob extends IEntityJob {
 
 export interface INotifyAlbumUpdateJob extends IEntityJob, IDelayedJob {
   recipientId: string;
+  /** When the first of the updates covered by this job happened (ISO 8601) */
+  since?: string;
 }
 
 export interface IIntegrityJob {
