@@ -458,7 +458,9 @@ export class NotificationService extends BaseService {
       return JobStatus.Skipped;
     }
 
-    const { thumbnails, hasMore } = await this.getAlbumUpdateAttachments(album.id, since);
+    // someone removed from the album in the meantime must not get what was added after that
+    const isMember = album.albumUsers.some(({ user }) => user.id === recipientId);
+    const { thumbnails, hasMore } = await this.getAlbumUpdateAttachments(album.id, isMember ? since : undefined);
     const cover = thumbnails.length === 0 ? await this.getAlbumThumbnailAttachment(album) : undefined;
     const imageAttachments = cover ? [cover] : thumbnails;
 
