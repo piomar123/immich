@@ -297,10 +297,16 @@ export class JobRepository {
 
   /** @deprecated */
   // todo: remove this when asset notifications no longer need it.
-  public async removeJob(name: JobName, jobID: string): Promise<void> {
+  public async removeJob(
+    name: JobName.NotifyAlbumUpdate,
+    jobID: string,
+  ): Promise<JobOf<JobName.NotifyAlbumUpdate> | undefined> {
     const existingJob = await this.getQueue(this.getQueueName(name)).getJob(jobID);
-    if (existingJob) {
-      await existingJob.remove();
+    if (!existingJob) {
+      return;
     }
+
+    await existingJob.remove();
+    return existingJob.data;
   }
 }

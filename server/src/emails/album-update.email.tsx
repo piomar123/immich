@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Img, Link, Section, Text } from 'react-email';
+import { Link, Section, Text } from 'react-email';
 import { ImmichButton } from 'src/emails/components/button.component.js';
 import ImmichLayout from 'src/emails/components/immich.layout.js';
+import { ThumbnailGrid } from 'src/emails/components/thumbnail-grid.component.js';
 import { AlbumUpdateEmailProps } from 'src/repositories/email.repository.js';
 import { replaceTemplateTags, templatePreview } from 'src/utils/replace-template-tags.js';
 
@@ -12,9 +13,12 @@ export const AlbumUpdateEmail = ({
   albumId,
   albumUrl,
   cid,
+  thumbnailCids,
+  hasMore,
   customTemplate,
 }: AlbumUpdateEmailProps) => {
   const albumLink = albumUrl ?? `${baseUrl}/albums/${albumId}`;
+  const images = thumbnailCids ?? (cid ? [cid] : []);
 
   const usableTemplateVariables = {
     albumName,
@@ -54,20 +58,7 @@ export const AlbumUpdateEmail = ({
 
       {!customTemplate && emailContent}
 
-      {cid && (
-        <Section className="flex justify-center my-0">
-          <Link href={albumLink}>
-            <Img
-              className="max-w-[300px] w-full rounded-lg"
-              src={`cid:${cid}`}
-              alt={albumName}
-              style={{
-                boxShadow: 'rgba(50, 50, 93, 0.25) 0px 13px 27px -5px, rgba(0, 0, 0, 0.3) 0px 8px 16px -8px',
-              }}
-            />
-          </Link>
-        </Section>
-      )}
+      {images.length > 0 && <ThumbnailGrid cids={images} href={albumLink} alt={albumName} hasMore={hasMore} />}
 
       <Section className="flex justify-center my-6">
         <ImmichButton href={albumLink}>View Album</ImmichButton>
@@ -87,7 +78,8 @@ AlbumUpdateEmail.PreviewProps = {
   albumName: 'Trip to Europe',
   albumId: 'b63f6dae-e1c9-401b-9a85-9dbbf5612539',
   recipientName: 'Alan Turing',
-  cid: '',
+  thumbnailCids: ['album-update-1', 'album-update-2', 'album-update-3', 'album-update-4'],
+  hasMore: true,
   customTemplate: '',
 } as AlbumUpdateEmailProps;
 

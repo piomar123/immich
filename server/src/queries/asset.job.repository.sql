@@ -462,6 +462,57 @@ where
   "asset_file"."assetId" = $1
   and "asset_file"."type" = $2
 
+-- AssetJobRepository.getAlbumUpdateThumbnails
+with
+  "candidate" as (
+    select
+      "asset"."id" as "assetId",
+      "thumbnail"."path",
+      (
+        row_number() over (
+          order by
+            asset."fileCreatedAt",
+            asset.id
+        ) - 1
+      )::int as "index",
+      (count(*) over ())::int as "total"
+    from
+      "album_asset"
+      inner join "asset" on "asset"."id" = "album_asset"."assetId"
+      inner join lateral (
+        select
+          "asset_file"."path"
+        from
+          "asset_file"
+        where
+          "asset_file"."assetId" = "asset"."id"
+          and "asset_file"."type" = 'thumbnail'
+        order by
+          "asset_file"."isEdited" desc
+        limit
+          $1
+      ) as "thumbnail" on true
+    where
+      "album_asset"."albumId" = $2
+      and "album_asset"."createdAt" >= $3
+      and "asset"."deletedAt" is null
+      and "asset"."visibility" in ('archive', 'timeline')
+  )
+select
+  "assetId",
+  "path",
+  "total"
+from
+  "candidate"
+where
+  (
+    "total" <= $4
+    or "index" = $5
+    or "index" * $6::int / "total" <> ("index" - 1) * $7::int / "total"
+  )
+order by
+  "index"
+
 -- AssetJobRepository.streamForSearchDuplicates
 select
   "asset"."id"

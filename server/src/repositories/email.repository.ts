@@ -70,7 +70,12 @@ export interface AlbumUpdateEmailProps extends BaseEmailProps {
   albumId: string;
   albumUrl?: string;
   recipientName: string;
+  /** album cover, shown when there are no `thumbnailCids` */
   cid?: string;
+  /** thumbnails of the added assets */
+  thumbnailCids?: string[];
+  /** more assets were added than there are thumbnails */
+  hasMore?: boolean;
 }
 
 export type EmailRenderRequest =

@@ -35,6 +35,9 @@ import { getPreferences } from 'src/utils/preferences.js';
 @Injectable()
 export class NotificationService extends BaseService {
   private static albumUpdateEmailDelayMs = 300_000;
+  // assets are added to the album shortly before the update event
+  private static albumUpdateEmailLookbackMs = 60_000;
+  private static albumUpdateEmailMaxThumbnails = 4;
 
   async search(auth: AuthDto, dto: NotificationSearchDto): Promise<NotificationDto[]> {
     const items = await this.notificationRepository.search(auth.user.id, dto);
@@ -273,10 +276,12 @@ export class NotificationService extends BaseService {
     }
 
     for (const recipientId of recipientIds) {
-      await this.jobRepository.removeJob(JobName.NotifyAlbumUpdate, `${id}/${recipientId}`);
+      const replacedJob = await this.jobRepository.removeJob(JobName.NotifyAlbumUpdate, `${id}/${recipientId}`);
+      const since =
+        replacedJob?.since ?? new Date(Date.now() - NotificationService.albumUpdateEmailLookbackMs).toISOString();
       await this.jobRepository.queue({
         name: JobName.NotifyAlbumUpdate,
-        data: { id, recipientId, delay: NotificationService.albumUpdateEmailDelayMs },
+        data: { id, recipientId, delay: NotificationService.albumUpdateEmailDelayMs, since },
       });
     }
   }
@@ -425,7 +430,7 @@ export class NotificationService extends BaseService {
   }
 
   @OnJob({ name: JobName.NotifyAlbumUpdate, queue: QueueName.Notification })
-  async handleAlbumUpdate({ id, recipientId }: JobOf<JobName.NotifyAlbumUpdate>) {
+  async handleAlbumUpdate({ id, recipientId, since }: JobOf<JobName.NotifyAlbumUpdate>) {
     const album = await this.albumRepository.getById(id);
 
     if (!album) {
@@ -440,8 +445,6 @@ export class NotificationService extends BaseService {
     await this.sendAlbumLocalNotification(album, recipientId, NotificationType.AlbumUpdate);
     await this.queueAlbumApprise(album, recipient, NotificationType.AlbumUpdate);
 
-    const attachment = await this.getAlbumThumbnailAttachment(album);
-
     const { server, templates } = await this.getConfig({ withCache: false });
 
     const user = await this.userRepository.get(recipientId, { withDeleted: false });
@@ -455,6 +458,12 @@ export class NotificationService extends BaseService {
       return JobStatus.Skipped;
     }
 
+    // someone removed from the album in the meantime must not get what was added after that
+    const isMember = album.albumUsers.some(({ user }) => user.id === recipientId);
+    const { thumbnails, hasMore } = await this.getAlbumUpdateAttachments(album.id, isMember ? since : undefined);
+    const cover = thumbnails.length === 0 ? await this.getAlbumThumbnailAttachment(album) : undefined;
+    const imageAttachments = cover ? [cover] : thumbnails;
+
     const { html, text } = await this.emailRepository.renderEmail({
       template: EmailTemplate.ALBUM_UPDATE,
       data: {
@@ -463,7 +472,9 @@ export class NotificationService extends BaseService {
         albumUrl: getAlbumEmailLink(server, album.id),
         albumName: album.albumName,
         recipientName: user.name,
-        cid: attachment ? attachment.cid : undefined,
+        cid: cover?.cid,
+        thumbnailCids: thumbnails.length > 0 ? thumbnails.map(({ cid }) => cid) : undefined,
+        hasMore,
       },
       customTemplate: templates.email.albumUpdateTemplate,
     });
@@ -475,7 +486,7 @@ export class NotificationService extends BaseService {
         subject: `New media has been added to an album - ${album.albumName}`,
         html,
         text,
-        imageAttachments: attachment ? [attachment] : undefined,
+        imageAttachments: imageAttachments.length > 0 ? imageAttachments : undefined,
       },
     });
 
@@ -557,6 +568,29 @@ export class NotificationService extends BaseService {
       filename: `album-thumbnail${getFilenameExtension(albumThumbnailFiles[0].path)}`,
       path: albumThumbnailFiles[0].path,
       cid: 'album-thumbnail',
+    };
+  }
+
+  private async getAlbumUpdateAttachments(
+    albumId: string,
+    since?: string,
+  ): Promise<{ thumbnails: EmailImageAttachment[]; hasMore: boolean }> {
+    if (!since) {
+      return { thumbnails: [], hasMore: false };
+    }
+
+    const assets = await this.assetJobRepository.getAlbumUpdateThumbnails(
+      albumId,
+      new Date(since),
+      NotificationService.albumUpdateEmailMaxThumbnails,
+    );
+
+    return {
+      thumbnails: assets.map(({ path }, index) => {
+        const cid = `album-update-${index + 1}`;
+        return { filename: `${cid}${getFilenameExtension(path)}`, path, cid };
+      }),
+      hasMore: assets.length > 0 && assets[0].total > assets.length,
     };
   }
 
