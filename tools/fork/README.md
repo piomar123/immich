@@ -24,7 +24,7 @@ tools/fork/rebuild.sh --image --push --tag v3.3.5-piomar.1 --publish   # and pus
 
 The script resets `patched` (in the worktree `.worktrees/patched`) to the base, the latest upstream release tag unless `--base` says otherwise. Upstream releases are cut from `release/vX.Y` branches, which `main` doesn't contain, so a plain merge of a `main`-based branch would drag unreleased upstream commits into the build. Instead each branch's own commits (those not on upstream `main` and not on a branch listed above it, so a branch can be stacked on an earlier one) are cherry-picked onto `patched` (`-x`, so each one names its source) and merged with `--no-ff`; then `fork-glue` is merged. `git log --first-parent patched` shows one merge per branch.
 
-Tests: `pnpm install`, the plugin SDK build, the server type check and the server unit tests (pnpm through `npx`, at the version upstream's `package.json` pins). The web app is only compiled by the image build.
+Tests: the server type check and the server unit tests, run in a container built from the `server` stage of `server/Dockerfile` for this machine's architecture (since v4 the server needs the Rust package `@immich/native-core`, which that stage compiles; no Node or Rust needed on the host, only Docker). The web app is only compiled by the image build.
 
 `--image` builds `server/Dockerfile` for `linux/amd64` (the server's architecture; emulated on an arm64 Mac, which takes a while) and loads it into the local Docker as `immich-server-piomar:<tag>`. Ship it with `docker save immich-server-piomar:<tag> | gzip | ssh ovh 'gunzip | docker load'` and follow the deploy steps in `immich-ovh`'s `ARCHITECTURE.md`.
 

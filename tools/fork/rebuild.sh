@@ -125,15 +125,15 @@ echo "Merging $GLUE"
 git merge -q --no-ff --no-edit --allow-unrelated-histories -m "Merge branch '$GLUE'" ${TRAILER:+-m "$TRAILER"} "fork/$GLUE"
 
 if [ "$RUN_TESTS" = 1 ]; then
-    PNPM_VERSION=$(sed -n 's/.*"packageManager": "pnpm@\([^"]*\)".*/\1/p' package.json)
-    pn() { npx -y "pnpm@$PNPM_VERSION" "$@"; }
+    # Since v4 the server needs the Rust package @immich/native-core, so the checks run in the
+    # Dockerfile's own `server` stage (built for this machine's architecture), not on the host
     LOG="$WT/server/rebuild-tests.log"
-    echo "Installing dependencies and running server checks, log in $LOG"
+    CHECKS_IMAGE="immich-server-checks:latest"
+    echo "Building the server stage and running server checks in it, log in $LOG"
     {
-        pn install --frozen-lockfile &&
-        pn --filter "@immich/plugin-sdk..." build &&
-        (cd server && pn exec tsc --noEmit) &&
-        (cd server && pn exec vitest run --config test/vitest.config.mjs)
+        docker buildx build -f server/Dockerfile --target server -t "$CHECKS_IMAGE" --load . &&
+        docker run --rm -e NO_COLOR=1 --entrypoint bash -w /usr/src/app/server "$CHECKS_IMAGE" -c \
+            'pnpm exec tsc --noEmit && pnpm exec vitest run --config test/vitest.config.mjs'
     } >"$LOG" 2>&1 || { echo "ERROR: server checks failed, see $LOG"; exit 1; }
     echo "Tests passed: $(grep -E '^ +Tests ' "$LOG" | tail -1 | sed 's/^ *//')"
 fi
