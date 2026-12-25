@@ -986,6 +986,18 @@ describe(NotificationService.name, () => {
         });
       });
 
+      it('should not send added assets to someone who was removed from the album', async () => {
+        const { user } = setup();
+        const album = AlbumFactory.from({ albumThumbnailAssetId: 'cover' }).build();
+        mocks.album.getById.mockResolvedValue(getForAlbum(album));
+        mocks.assetJob.getAlbumUpdateThumbnails.mockResolvedValue(addedThumbnails(2));
+
+        await sut.handleAlbumUpdate({ id: album.id, recipientId: user.id, since });
+
+        expect(mocks.assetJob.getAlbumUpdateThumbnails).not.toHaveBeenCalled();
+        expectCover(mocks);
+      });
+
       it('should not look up thumbnails when email notifications are off', async () => {
         const { user, album } = setup({ emailNotifications: { enabled: false } });
 
