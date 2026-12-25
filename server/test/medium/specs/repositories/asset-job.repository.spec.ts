@@ -1,5 +1,5 @@
 import { Kysely } from 'kysely';
-import { AssetFileType } from 'src/enum.js';
+import { AssetFileType, AssetVisibility } from 'src/enum.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -23,6 +23,21 @@ const setup = (db?: Kysely<DB>) => {
     mock: [LoggingRepository],
   });
   return { ctx, sut: ctx.get(AssetJobRepository) };
+};
+
+const oneMinuteAgo = () => new Date(Date.now() - 60_000);
+
+const setupAlbum = async () => {
+  const { ctx, sut } = setup();
+  const { user } = await ctx.newUser();
+  const { album } = await ctx.newAlbum({ ownerId: user.id });
+  const addAsset = async (dto: Parameters<typeof ctx.newAsset>[0] = {}, type = AssetFileType.Thumbnail) => {
+    const { asset } = await ctx.newAsset({ ownerId: user.id, ...dto });
+    await ctx.newAssetFile({ assetId: asset.id, type, path: `${asset.id}.webp` });
+    await ctx.newAlbumAsset({ albumId: album.id, assetId: asset.id });
+    return asset;
+  };
+  return { ctx, sut, album, addAsset };
 };
 
 beforeAll(async () => {
@@ -152,6 +167,86 @@ describe(AssetJobRepository.name, () => {
       await expect(consume(sut.streamForAssetUploadCleanupJob(new Date('2021-01-01')))).resolves.toEqual([
         { id: upload.id },
       ]);
+    });
+  });
+
+  describe('getAlbumUpdateThumbnails', () => {
+    it('should only return assets added since the given time', async () => {
+      const { ctx, sut, album, addAsset } = await setupAlbum();
+      const oldAsset = await addAsset();
+      const newAsset = await addAsset();
+      await ctx.database
+        .updateTable('album_asset')
+        .set({ createdAt: new Date(Date.now() - 3_600_000) })
+        .where('assetId', '=', oldAsset.id)
+        .execute();
+
+      await expect(sut.getAlbumUpdateThumbnails(album.id, oneMinuteAgo(), 4)).resolves.toEqual([
+        { assetId: newAsset.id, path: `${newAsset.id}.webp`, total: 1 },
+      ]);
+    });
+
+    it('should not return assets from another album', async () => {
+      const { sut, addAsset } = await setupAlbum();
+      await addAsset();
+      const other = await setupAlbum();
+
+      await expect(sut.getAlbumUpdateThumbnails(other.album.id, oneMinuteAgo(), 4)).resolves.toEqual([]);
+    });
+
+    it('should skip trashed, hidden and locked assets', async () => {
+      const { sut, album, addAsset } = await setupAlbum();
+      await addAsset({ deletedAt: new Date() });
+      await addAsset({ visibility: AssetVisibility.Hidden });
+      await addAsset({ visibility: AssetVisibility.Locked });
+
+      await expect(sut.getAlbumUpdateThumbnails(album.id, oneMinuteAgo(), 4)).resolves.toEqual([]);
+    });
+
+    it('should skip assets without a thumbnail', async () => {
+      const { sut, album, addAsset } = await setupAlbum();
+      await addAsset({}, AssetFileType.Preview);
+
+      await expect(sut.getAlbumUpdateThumbnails(album.id, oneMinuteAgo(), 4)).resolves.toEqual([]);
+    });
+
+    it('should prefer the edited thumbnail', async () => {
+      const { ctx, sut, album, addAsset } = await setupAlbum();
+      const asset = await addAsset();
+      await ctx.newAssetFile({
+        assetId: asset.id,
+        type: AssetFileType.Thumbnail,
+        path: 'edited.webp',
+        isEdited: true,
+      });
+
+      await expect(sut.getAlbumUpdateThumbnails(album.id, oneMinuteAgo(), 4)).resolves.toEqual([
+        { assetId: asset.id, path: 'edited.webp', total: 1 },
+      ]);
+    });
+
+    it('should spread the picks over the batch', async () => {
+      const { sut, album, addAsset } = await setupAlbum();
+      const ids: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        const { id } = await addAsset({ fileCreatedAt: new Date(Date.UTC(2026, 0, 1, 12, i)) });
+        ids.push(id);
+      }
+
+      const rows = await sut.getAlbumUpdateThumbnails(album.id, oneMinuteAgo(), 4);
+      expect(rows.map(({ assetId }) => assetId)).toEqual([ids[0], ids[2], ids[4], ids[6]]);
+      expect(rows.map(({ total }) => total)).toEqual([8, 8, 8, 8]);
+    });
+
+    it.each([3, 4, 5, 7])('should return up to the limit for %i assets', async (count) => {
+      const { sut, album, addAsset } = await setupAlbum();
+      for (let i = 0; i < count; i++) {
+        await addAsset();
+      }
+
+      const rows = await sut.getAlbumUpdateThumbnails(album.id, oneMinuteAgo(), 4);
+      expect(rows).toHaveLength(Math.min(count, 4));
+      expect(rows[0].total).toBe(count);
     });
   });
 });
