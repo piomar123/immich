@@ -3,4 +3,5 @@
 # Delete a line once its upstream PR is merged and released.
 feat/email-album-thumbnail-link       fork-only (upstream #32310 auto-closed 2026-10-21)
 feat/email-my-immich-links            fork-only (upstream #32347 closed), stacked on the line above
+feat/email-album-update-thumbnails    fork-only, stacked on the line above
 fix/external-domain-url-description   immich-app/immich#32350
